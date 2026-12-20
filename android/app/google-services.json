@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "666249789649",
+    "project_id": "bandar-studio-finder",
+    "storage_bucket": "bandar-studio-finder.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:666249789649:android:274812023d6deaa47ec5f0",
+        "android_client_info": {
+          "package_name": "com.example.bandar_project"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDEosBHR_fbaRPC4RrA8FtWlP6s-F1iw_8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

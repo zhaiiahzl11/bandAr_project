@@ -1,0 +1,958 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function userDoc() {
+      return get(userPath(request.auth.uid)).data;
+    }
+
+    function userExists() {
+      return signedIn() && exists(userPath(request.auth.uid));
+    }
+
+    function isActive() {
+      return userExists() && userDoc().status == 'active';
+    }
+
+    function isSuperAdmin() {
+      return isActive() && userDoc().role == 'superAdmin';
+    }
+
+    function isAdmin() {
+      return isActive() && userDoc().role == 'admin';
+    }
+
+    function isMusician() {
+      return isActive() && userDoc().role == 'musician';
+    }
+
+    function isSelf(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
+    function bootstrapOpen() {
+      return !exists(/databases/$(database)/documents/platform/meta);
+    }
+
+    function studioPath(studioId) {
+      return /databases/$(database)/documents/studios/$(studioId);
+    }
+
+    function notificationPath(notificationId) {
+      return /databases/$(database)/documents/notifications/$(notificationId);
+    }
+
+    function roomPath(studioId, roomId) {
+      return /databases/$(database)/documents/studios/$(studioId)/rooms/$(roomId);
+    }
+
+    function ownsStudio(studioId) {
+      return isAdmin()
+        && exists(studioPath(studioId))
+        && get(studioPath(studioId)).data.ownerId == request.auth.uid;
+    }
+
+    function studioReadable(studioId) {
+      return exists(studioPath(studioId)) && (
+        get(studioPath(studioId)).data.status == 'approved'
+        || isSuperAdmin()
+        || ownsStudio(studioId)
+      );
+    }
+
+    function userRoleUnchanged() {
+      return request.resource.data.role == resource.data.role;
+    }
+
+    function userStatusUnchanged() {
+      return request.resource.data.status == resource.data.status;
+    }
+
+    function userIdentityUnchanged() {
+      return request.resource.data.uid == resource.data.uid
+        && userRoleUnchanged()
+        && userStatusUnchanged()
+        && request.resource.data.email == resource.data.email
+        && (
+          !('createdBy' in resource.data)
+          || request.resource.data.createdBy == resource.data.createdBy
+        );
+    }
+
+    function fcmTokensValid() {
+      return !('fcmTokens' in request.resource.data)
+        || (
+          request.resource.data.fcmTokens is list
+          && request.resource.data.fcmTokens.size() <= 8
+        );
+    }
+
+    function selfProfileUpdateAllowed(userId) {
+      return isSelf(userId)
+        && isActive()
+        && userIdentityUnchanged()
+        && fcmTokensValid();
+    }
+
+    function selfAccountCloseAllowed(userId) {
+      return isSelf(userId)
+        && isActive()
+        && request.resource.data.uid == resource.data.uid
+        && userRoleUnchanged()
+        && request.resource.data.email == resource.data.email
+        && resource.data.status == 'active'
+        && request.resource.data.status == 'closed'
+        && (
+          !('createdBy' in resource.data)
+          || request.resource.data.createdBy == resource.data.createdBy
+        );
+    }
+
+    function superAdminOtherUserStatusUpdateAllowed(userId) {
+      return isSuperAdmin()
+        && userId != request.auth.uid
+        && request.resource.data.uid == resource.data.uid
+        && userRoleUnchanged()
+        && request.resource.data.email == resource.data.email
+        && (
+          !('createdBy' in resource.data)
+          || request.resource.data.createdBy == resource.data.createdBy
+        )
+        && request.resource.data.status in ['active', 'suspended', 'banned'];
+    }
+
+    function bookingPath(bookingId) {
+      return /databases/$(database)/documents/bookings/$(bookingId);
+    }
+
+    function musicianOwnsBooking() {
+      return resource.data.musicianId == request.auth.uid
+        && request.resource.data.musicianId == resource.data.musicianId;
+    }
+
+    function bookingPartiesUnchanged() {
+      return request.resource.data.musicianId == resource.data.musicianId
+        && request.resource.data.studioId == resource.data.studioId
+        && request.resource.data.roomId == resource.data.roomId
+        && request.resource.data.ownerId == resource.data.ownerId;
+    }
+
+    function bookingMoneyUnchanged() {
+      return request.resource.data.total == resource.data.total
+        && request.resource.data.platformFee == resource.data.platformFee
+        && request.resource.data.roomCharge == resource.data.roomCharge
+        && request.resource.data.addonFees == resource.data.addonFees
+        && request.resource.data.hourlyRate == resource.data.hourlyRate
+        && request.resource.data.hours == resource.data.hours;
+    }
+
+    function bookingScheduleUnchanged() {
+      return request.resource.data.startAt == resource.data.startAt
+        && request.resource.data.endAt == resource.data.endAt
+        && request.resource.data.hours == resource.data.hours;
+    }
+
+    function validHoldWindow() {
+      return request.resource.data.hours is int
+        && request.resource.data.hours >= 1
+        && request.resource.data.hours <= 12
+        && request.resource.data.startAt is timestamp
+        && request.resource.data.endAt is timestamp
+        && request.resource.data.startAt > request.time
+        && request.resource.data.endAt.toMillis()
+          == request.resource.data.startAt.toMillis()
+            + request.resource.data.hours * 3600000;
+    }
+
+    function validHoldTtl() {
+      return request.resource.data.holdExpiresAt is timestamp
+        && request.resource.data.holdExpiresAt > request.time
+        && (
+          (
+            request.resource.data.status == 'requested'
+            && request.resource.data.holdExpiresAt
+              <= request.time + duration.value(26, 'h')
+          )
+          || (
+            request.resource.data.status == 'awaitingPayment'
+            && request.resource.data.holdExpiresAt
+              <= request.time + duration.value(20, 'm')
+          )
+        );
+    }
+
+    function validLockWindow() {
+      return request.resource.data.startAt is timestamp
+        && request.resource.data.endAt is timestamp
+        && request.resource.data.endAt > request.resource.data.startAt
+        && request.resource.data.endAt.toMillis()
+          - request.resource.data.startAt.toMillis() >= 3600000
+        && request.resource.data.endAt.toMillis()
+          - request.resource.data.startAt.toMillis() <= 12 * 3600000
+        && request.resource.data.expiresAt is timestamp
+        && request.resource.data.expiresAt > request.time;
+    }
+
+    function expectedMusicianRefund() {
+      let studio = get(studioPath(resource.data.studioId)).data;
+      let noticeHours = studio.get('cancellationHoursNotice', 24);
+      let percent = studio.get('refundPercent', 0);
+      return (
+          resource.data.startAt.toMillis() - request.time.toMillis()
+            >= noticeHours * 3600000
+        )
+        ? resource.data.total * percent / 100
+        : 0;
+    }
+
+    function expiredHoldReleaseAllowed() {
+      return resource.data.status in ['awaitingPayment', 'requested']
+        && request.resource.data.status == 'expired'
+        && resource.data.holdExpiresAt is timestamp
+        && resource.data.holdExpiresAt <= request.time
+        && bookingMoneyUnchanged()
+        && bookingScheduleUnchanged();
+    }
+
+    function lockBookingReleasable() {
+      return resource.data.bookingId is string
+        && exists(bookingPath(resource.data.bookingId))
+        && get(bookingPath(resource.data.bookingId)).data.status in [
+          'cancelled',
+          'expired',
+          'paymentRejected',
+          'completed',
+          'declined',
+          'noShow'
+        ];
+    }
+
+    function validMusicianHoldCreate() {
+      let studioId = request.resource.data.studioId;
+      let roomId = request.resource.data.roomId;
+      return isMusician()
+        && request.resource.data.musicianId == request.auth.uid
+        && request.resource.data.status in ['awaitingPayment', 'requested']
+        && validHoldTtl()
+        && validHoldWindow()
+        && studioId is string
+        && roomId is string
+        && exists(studioPath(studioId))
+        && (
+          (
+            request.resource.data.status == 'requested'
+            && get(studioPath(studioId)).data.get('bookingMode', 'instant') == 'request'
+          )
+          || (
+            request.resource.data.status == 'awaitingPayment'
+            && get(studioPath(studioId)).data.get('bookingMode', 'instant') != 'request'
+          )
+        )
+        && get(studioPath(studioId)).data.status == 'approved'
+        && get(studioPath(studioId)).data.ownerId == request.resource.data.ownerId
+        && exists(roomPath(studioId, roomId))
+        && get(roomPath(studioId, roomId)).data.hourlyRate
+          == request.resource.data.hourlyRate
+        && request.resource.data.roomCharge is number
+        && request.resource.data.roomCharge > 0
+        && request.resource.data.roomCharge
+          <= request.resource.data.hourlyRate * request.resource.data.hours * 5
+        && request.resource.data.addonFees is number
+        && request.resource.data.addonFees >= 0
+        && request.resource.data.platformFee is number
+        && request.resource.data.platformFee >= 0
+        && request.resource.data.total
+          == request.resource.data.roomCharge
+            + request.resource.data.addonFees
+            + request.resource.data.platformFee
+        && request.resource.data.total > 0;
+    }
+
+    function musicianBookingStatusTransitionAllowed() {
+      return (
+          resource.data.status == 'awaitingPayment'
+          && request.resource.data.status == 'awaitingPayment'
+          && bookingPartiesUnchanged()
+          && bookingMoneyUnchanged()
+          && bookingScheduleUnchanged()
+        )
+        || (
+          resource.data.status == 'confirmed'
+          && request.resource.data.status == 'confirmed'
+          && bookingPartiesUnchanged()
+          && validHoldWindow()
+          && request.resource.data.addonFees == resource.data.addonFees
+          && request.resource.data.hourlyRate
+            == get(roomPath(resource.data.studioId, resource.data.roomId)).data.hourlyRate
+          && request.resource.data.roomCharge is number
+          && request.resource.data.roomCharge > 0
+          && request.resource.data.roomCharge
+            <= request.resource.data.hourlyRate * request.resource.data.hours * 5
+          && request.resource.data.platformFee is number
+          && request.resource.data.platformFee >= 0
+          && request.resource.data.total
+            == request.resource.data.roomCharge
+              + request.resource.data.addonFees
+              + request.resource.data.platformFee
+        )
+        || (
+          resource.data.status in ['awaitingPayment', 'paymentRejected', 'requested']
+          && request.resource.data.status == 'cancelled'
+          && bookingPartiesUnchanged()
+          && bookingMoneyUnchanged()
+          && bookingScheduleUnchanged()
+        )
+        || (
+          expiredHoldReleaseAllowed()
+        )
+        || (
+          resource.data.status in ['awaitingPayment', 'paymentRejected']
+          && request.resource.data.status == 'pendingVerification'
+          && request.resource.data.paymentStatus == 'pendingVerification'
+          && request.resource.data.paymentMethod in ['gcash', 'maya']
+          && request.resource.data.paymentReference is string
+          && request.resource.data.paymentReference.size() >= 4
+          && request.resource.data.paymentProofUrl is string
+          && request.resource.data.paymentProofUrl.matches('https://.*')
+          && bookingPartiesUnchanged()
+          && bookingMoneyUnchanged()
+          && bookingScheduleUnchanged()
+          && (
+            resource.data.status == 'paymentRejected'
+            || (
+              resource.data.holdExpiresAt is timestamp
+              && resource.data.holdExpiresAt > request.time
+            )
+          )
+        )
+        || (
+          resource.data.status == 'confirmed'
+          && request.resource.data.status == 'cancelled'
+          && resource.data.startAt > request.time
+          && bookingPartiesUnchanged()
+          && bookingMoneyUnchanged()
+          && bookingScheduleUnchanged()
+          && request.resource.data.refundAmount is number
+          && request.resource.data.refundAmount == expectedMusicianRefund()
+        );
+    }
+
+    function ownerBookingStatusTransitionAllowed() {
+      return bookingPartiesUnchanged()
+        && bookingScheduleUnchanged()
+        && (
+          (
+            resource.data.status in [
+              'awaitingPayment',
+              'confirmed',
+              'pendingVerification',
+              'paymentRejected',
+              'requested'
+            ]
+            && request.resource.data.status == 'cancelled'
+            && bookingMoneyUnchanged()
+          )
+          || (
+            resource.data.status == 'requested'
+            && request.resource.data.status == 'awaitingPayment'
+            && request.resource.data.holdExpiresAt is timestamp
+            && request.resource.data.holdExpiresAt > request.time
+            && request.resource.data.holdExpiresAt
+              <= request.time + duration.value(20, 'm')
+            && bookingMoneyUnchanged()
+          )
+          || (
+            resource.data.status == 'requested'
+            && request.resource.data.status == 'declined'
+            && request.resource.data.cancellationReason is string
+            && request.resource.data.cancellationReason.size() > 0
+            && bookingMoneyUnchanged()
+          )
+          || (
+            resource.data.status == 'confirmed'
+            && request.resource.data.status == 'completed'
+            && resource.data.startAt <= request.time
+            && bookingMoneyUnchanged()
+          )
+          || (
+            resource.data.status == 'confirmed'
+            && request.resource.data.status == 'noShow'
+            && resource.data.startAt <= request.time
+            && bookingMoneyUnchanged()
+          )
+          || (
+            resource.data.status == 'pendingVerification'
+            && request.resource.data.status == 'confirmed'
+            && request.resource.data.paymentStatus == 'verified'
+            && request.resource.data.paidAt is timestamp
+            && bookingMoneyUnchanged()
+          )
+          || (
+            resource.data.status == 'pendingVerification'
+            && request.resource.data.status == 'paymentRejected'
+            && request.resource.data.paymentStatus == 'rejected'
+            && bookingMoneyUnchanged()
+          )
+        );
+    }
+
+    match /users/{userId} {
+      allow read: if isSelf(userId) || isSuperAdmin();
+
+      allow create: if
+        (
+          isSelf(userId)
+          && request.resource.data.uid == userId
+          && request.resource.data.role == 'musician'
+          && request.resource.data.status == 'active'
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.email is string
+          && request.resource.data.email.size() > 3
+        )
+        || (
+          isSuperAdmin()
+          && userId != request.auth.uid
+          && request.resource.data.uid == userId
+          && request.resource.data.role in ['admin', 'superAdmin']
+          && request.resource.data.status == 'active'
+          && request.resource.data.createdBy == request.auth.uid
+        )
+        || (
+          isSelf(userId)
+          && bootstrapOpen()
+          && request.resource.data.uid == userId
+          && request.resource.data.role == 'superAdmin'
+          && request.resource.data.status == 'active'
+          && request.resource.data.createdBy == 'bootstrap'
+        );
+
+      allow update: if selfProfileUpdateAllowed(userId)
+        || selfAccountCloseAllowed(userId)
+        || superAdminOtherUserStatusUpdateAllowed(userId);
+
+      allow delete: if false;
+    }
+
+    match /platform/{docId} {
+      allow read: if true;
+      allow create: if
+        isSuperAdmin()
+        || (
+          signedIn()
+          && bootstrapOpen()
+          && docId == 'meta'
+          && request.resource.data.bootstrapComplete == true
+        );
+      allow update: if isSuperAdmin();
+      allow delete: if isSuperAdmin() && docId != 'meta';
+    }
+
+    match /studios/{studioId} {
+      allow read: if isActive() && (
+        resource.data.status == 'approved'
+        || isSuperAdmin()
+        || (isAdmin() && resource.data.ownerId == request.auth.uid)
+      );
+
+      allow create: if isAdmin()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.city is string
+        && request.resource.data.city.size() > 0;
+
+      allow update: if
+        (
+          isSuperAdmin()
+          && request.resource.data.ownerId == resource.data.ownerId
+        )
+        || (
+          isAdmin()
+          && resource.data.ownerId == request.auth.uid
+          && request.resource.data.ownerId == resource.data.ownerId
+          && request.resource.data.status == resource.data.status
+          && request.resource.data.get('averageRating', 0)
+            == resource.data.get('averageRating', 0)
+          && request.resource.data.get('reviewCount', 0)
+            == resource.data.get('reviewCount', 0)
+        );
+
+      allow delete: if false;
+
+      match /rooms/{roomId} {
+        allow read: if isActive() && studioReadable(studioId);
+        allow create, update: if
+          (
+            isSuperAdmin()
+            || ownsStudio(studioId)
+          )
+          && request.resource.data.studioId == studioId
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.hourlyRate is number
+          && request.resource.data.hourlyRate > 0
+          && request.resource.data.capacity is int
+          && request.resource.data.capacity >= 1;
+        allow delete: if isSuperAdmin() || ownsStudio(studioId);
+      }
+
+      match /scheduleBlocks/{blockId} {
+        allow read: if isActive() && studioReadable(studioId);
+        allow create, update: if
+          (
+            isSuperAdmin()
+            || ownsStudio(studioId)
+          )
+          && request.resource.data.studioId == studioId
+          && request.resource.data.roomId is string
+          && request.resource.data.startAt is timestamp
+          && request.resource.data.endAt is timestamp
+          && request.resource.data.endAt > request.resource.data.startAt;
+        allow delete: if isSuperAdmin() || ownsStudio(studioId);
+      }
+    }
+
+    match /bookings/{bookingId} {
+      allow read: if isActive() && (
+        resource.data.musicianId == request.auth.uid
+        || resource.data.ownerId == request.auth.uid
+        || isSuperAdmin()
+      );
+
+      allow create: if validMusicianHoldCreate();
+
+      allow create: if isAdmin()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.source == 'walkIn'
+        && request.resource.data.status == 'confirmed'
+        && request.resource.data.paymentMethod == 'cash'
+        && request.resource.data.paymentStatus == 'verified'
+        && request.resource.data.musicianId == 'walk-in'
+        && ownsStudio(request.resource.data.studioId)
+        && request.resource.data.hours is int
+        && request.resource.data.hours >= 1
+        && request.resource.data.hours <= 12
+        && request.resource.data.startAt is timestamp
+        && request.resource.data.endAt is timestamp
+        && request.resource.data.endAt > request.time
+        && request.resource.data.endAt.toMillis()
+          == request.resource.data.startAt.toMillis()
+            + request.resource.data.hours * 3600000
+        && request.resource.data.total is number
+        && request.resource.data.total > 0
+        && exists(roomPath(
+          request.resource.data.studioId,
+          request.resource.data.roomId
+        ));
+
+      allow update: if isActive() && bookingPartiesUnchanged() && (
+        (
+          isSuperAdmin()
+          && request.resource.data.status == resource.data.status
+        )
+        || expiredHoldReleaseAllowed()
+        || (
+          musicianOwnsBooking()
+          && musicianBookingStatusTransitionAllowed()
+        )
+        || (
+          isAdmin()
+          && resource.data.ownerId == request.auth.uid
+          && ownerBookingStatusTransitionAllowed()
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    match /payments/{paymentId} {
+      allow read: if isActive() && (
+        resource.data.musicianId == request.auth.uid
+        || isSuperAdmin()
+        || (isAdmin() && resource.data.ownerId == request.auth.uid)
+      );
+
+      allow create: if isMusician()
+        && request.resource.data.musicianId == request.auth.uid
+        && request.resource.data.bookingId is string
+        && request.resource.data.status == 'pendingVerification'
+        && request.resource.data.method in ['gcash', 'maya']
+        && request.resource.data.referenceNumber is string
+        && request.resource.data.referenceNumber.size() >= 4
+        && request.resource.data.proofUrl is string
+        && request.resource.data.proofUrl.matches('https://.*')
+        && request.resource.data.amount is number
+        && request.resource.data.amount > 0
+        && exists(bookingPath(request.resource.data.bookingId))
+        && get(bookingPath(request.resource.data.bookingId)).data.musicianId
+          == request.auth.uid
+        && get(bookingPath(request.resource.data.bookingId)).data.status
+          in ['awaitingPayment', 'paymentRejected']
+        && (
+          get(bookingPath(request.resource.data.bookingId)).data.status
+            == 'paymentRejected'
+          || (
+            get(bookingPath(request.resource.data.bookingId)).data.holdExpiresAt
+              is timestamp
+            && get(bookingPath(request.resource.data.bookingId)).data.holdExpiresAt
+              > request.time
+          )
+        )
+        && get(bookingPath(request.resource.data.bookingId)).data.total
+          == request.resource.data.amount
+        && request.resource.data.ownerId
+          == get(bookingPath(request.resource.data.bookingId)).data.ownerId;
+
+      allow create: if isAdmin()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.method == 'cash'
+        && request.resource.data.status == 'verified'
+        && request.resource.data.source == 'walkIn'
+        && request.resource.data.musicianId == 'walk-in'
+        && request.resource.data.amount is number
+        && request.resource.data.amount > 0
+        && request.resource.data.studioId is string
+        && ownsStudio(request.resource.data.studioId);
+
+      allow update: if isAdmin()
+        && resource.data.ownerId == request.auth.uid
+        && resource.data.status == 'pendingVerification'
+        && request.resource.data.status in ['verified', 'rejected']
+        && request.resource.data.bookingId == resource.data.bookingId
+        && request.resource.data.musicianId == resource.data.musicianId
+        && request.resource.data.amount == resource.data.amount
+        && request.resource.data.method == resource.data.method
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.referenceNumber == resource.data.referenceNumber
+        && request.resource.data.proofUrl == resource.data.proofUrl
+        && (
+          request.resource.data.status != 'rejected'
+          || (
+            request.resource.data.rejectionReason is string
+            && request.resource.data.rejectionReason.size() > 0
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    match /slotLocks/{lockId} {
+      allow read: if isActive();
+
+      allow create: if (
+          isMusician()
+          && request.resource.data.musicianId == request.auth.uid
+          && request.resource.data.bookingId is string
+          && request.resource.data.roomId is string
+          && request.resource.data.studioId is string
+          && validLockWindow()
+        )
+        || (
+          isAdmin()
+          && request.resource.data.studioId is string
+          && ownsStudio(request.resource.data.studioId)
+          && request.resource.data.bookingId is string
+          && request.resource.data.roomId is string
+          && validLockWindow()
+        );
+
+      allow update: if (
+          isMusician()
+          && request.resource.data.musicianId == request.auth.uid
+          && request.resource.data.roomId == resource.data.roomId
+          && request.resource.data.studioId == resource.data.studioId
+          && request.resource.data.expiresAt is timestamp
+          && (
+            (
+              resource.data.musicianId == request.auth.uid
+              && request.resource.data.bookingId == resource.data.bookingId
+            )
+            || (
+              resource.data.expiresAt is timestamp
+              && resource.data.expiresAt <= request.time
+            )
+          )
+        )
+        || (
+          isAdmin()
+          && resource.data.studioId is string
+          && ownsStudio(resource.data.studioId)
+          && request.resource.data.roomId == resource.data.roomId
+          && request.resource.data.studioId == resource.data.studioId
+          && (
+            request.resource.data.bookingId == resource.data.bookingId
+            || (
+              resource.data.expiresAt is timestamp
+              && resource.data.expiresAt <= request.time
+            )
+          )
+        );
+
+      allow delete: if isActive() && (
+        (
+          resource.data.expiresAt is timestamp
+          && resource.data.expiresAt <= request.time
+        )
+        || (
+          lockBookingReleasable()
+          && (
+            isSuperAdmin()
+            || resource.data.musicianId == request.auth.uid
+            || (
+              resource.data.studioId is string
+              && ownsStudio(resource.data.studioId)
+            )
+          )
+        )
+      );
+    }
+
+    match /notifications/{notificationId} {
+      // Missing docs must be get-able so approve/reject can check whether a
+      // notification already exists before creating it.
+      allow get: if signedIn() && !exists(notificationPath(notificationId))
+        || (
+          exists(notificationPath(notificationId))
+          && (
+            isSuperAdmin()
+            || (isMusician() && resource.data.musicianId == request.auth.uid)
+            || (isAdmin() && resource.data.ownerId == request.auth.uid)
+            || (signedIn() && resource.data.recipientUid == request.auth.uid)
+          )
+        );
+
+      allow list: if (isMusician()
+          && resource.data.musicianId == request.auth.uid)
+        || (signedIn() && resource.data.recipientUid == request.auth.uid);
+
+      allow create: if isMusician()
+        && request.resource.data.musicianId == request.auth.uid
+        && request.resource.data.type == 'sessionReminder'
+        && request.resource.data.bookingId is string
+        && request.resource.data.title is string
+        && request.resource.data.message is string
+        && request.resource.data.read == false
+        && exists(bookingPath(request.resource.data.bookingId))
+        && get(bookingPath(request.resource.data.bookingId)).data.musicianId
+          == request.auth.uid
+        && get(bookingPath(request.resource.data.bookingId)).data.status
+          == 'confirmed';
+
+      allow create: if isMusician()
+        && request.resource.data.musicianId == request.auth.uid
+        && request.resource.data.ownerId is string
+        && request.resource.data.recipientUid == request.resource.data.ownerId
+        && request.resource.data.bookingId is string
+        && request.resource.data.type in [
+          'bookingRequested',
+          'bookingCreated',
+          'paymentSubmitted',
+          'bookingCancelled'
+        ]
+        && request.resource.data.title is string
+        && request.resource.data.message is string
+        && request.resource.data.read == false
+        && exists(bookingPath(request.resource.data.bookingId))
+        && get(bookingPath(request.resource.data.bookingId)).data.musicianId
+          == request.auth.uid
+        && get(bookingPath(request.resource.data.bookingId)).data.ownerId
+          == request.resource.data.ownerId;
+
+      allow create: if isAdmin()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.musicianId is string
+        && request.resource.data.musicianId.size() > 0
+        && request.resource.data.bookingId is string
+        && request.resource.data.type in [
+          'paymentApproved',
+          'paymentRejected',
+          'bookingAccepted',
+          'bookingRejected',
+          'requestAccepted',
+          'requestDeclined',
+          'noShow',
+          'reviewReply',
+          'ownerSessionReminder'
+        ]
+        && request.resource.data.title is string
+        && request.resource.data.message is string
+        && request.resource.data.read == false
+        && exists(bookingPath(request.resource.data.bookingId))
+        && get(bookingPath(request.resource.data.bookingId)).data.ownerId
+          == request.auth.uid
+        && get(bookingPath(request.resource.data.bookingId)).data.musicianId
+          == request.resource.data.musicianId;
+
+      allow update: if (
+          (isMusician() && resource.data.musicianId == request.auth.uid)
+          || (signedIn() && resource.data.recipientUid == request.auth.uid)
+        )
+        && request.resource.data.musicianId == resource.data.musicianId
+        && request.resource.data.bookingId == resource.data.bookingId
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.type == resource.data.type
+        && request.resource.data.title == resource.data.title
+        && request.resource.data.message == resource.data.message
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['read'])
+        && request.resource.data.read is bool;
+
+      allow delete: if false;
+    }
+
+    match /favorites/{favoriteId} {
+      allow read: if isMusician()
+        && resource.data.musicianId == request.auth.uid;
+
+      allow create: if isMusician()
+        && request.resource.data.musicianId == request.auth.uid
+        && request.resource.data.studioId is string
+        && favoriteId == request.auth.uid + '_' + request.resource.data.studioId
+        && exists(studioPath(request.resource.data.studioId))
+        && get(studioPath(request.resource.data.studioId)).data.status == 'approved';
+
+      allow delete: if isMusician()
+        && resource.data.musicianId == request.auth.uid;
+
+      allow update: if false;
+    }
+
+    match /reviews/{reviewId} {
+      allow read: if isActive();
+
+      allow create: if isMusician()
+        && request.resource.data.musicianId == request.auth.uid
+        && request.resource.data.bookingId == reviewId
+        && request.resource.data.studioId is string
+        && request.resource.data.rating is int
+        && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5
+        && request.resource.data.comment is string
+        && request.resource.data.comment.size() <= 800
+        && exists(bookingPath(reviewId))
+        && get(bookingPath(reviewId)).data.musicianId == request.auth.uid
+        && get(bookingPath(reviewId)).data.studioId
+          == request.resource.data.studioId
+        && get(bookingPath(reviewId)).data.status == 'completed';
+
+      allow update: if (
+          isAdmin()
+          && ownsStudio(resource.data.studioId)
+          && request.resource.data.studioId == resource.data.studioId
+          && request.resource.data.bookingId == resource.data.bookingId
+          && request.resource.data.musicianId == resource.data.musicianId
+          && request.resource.data.rating == resource.data.rating
+          && request.resource.data.comment == resource.data.comment
+          && request.resource.data.ownerReply is string
+          && request.resource.data.ownerReply.size() > 0
+          && request.resource.data.ownerReply.size() <= 800
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['ownerReply', 'ownerRepliedAt'])
+        )
+        || (
+          isSuperAdmin()
+          && request.resource.data.studioId == resource.data.studioId
+          && request.resource.data.bookingId == resource.data.bookingId
+          && request.resource.data.musicianId == resource.data.musicianId
+          && request.resource.data.rating == resource.data.rating
+          && request.resource.data.comment == resource.data.comment
+          && request.resource.data.hidden is bool
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['hidden', 'moderatedBy', 'moderatedAt'])
+        );
+
+      allow delete: if false;
+    }
+
+    match /reviewReports/{reportId} {
+      allow read: if isSuperAdmin()
+        || (isActive() && resource.data.reporterId == request.auth.uid);
+
+      allow create: if isActive()
+        && (isMusician() || isAdmin())
+        && request.resource.data.reporterId == request.auth.uid
+        && request.resource.data.reviewId is string
+        && request.resource.data.studioId is string
+        && request.resource.data.reason is string
+        && request.resource.data.reason.size() > 0
+        && request.resource.data.reason.size() <= 800
+        && request.resource.data.status == 'open'
+        && reportId == request.resource.data.reviewId + '_' + request.auth.uid
+        && exists(/databases/$(database)/documents/reviews/$(request.resource.data.reviewId))
+        && get(/databases/$(database)/documents/reviews/$(request.resource.data.reviewId)).data.musicianId
+          != request.auth.uid
+        && get(/databases/$(database)/documents/reviews/$(request.resource.data.reviewId)).data.studioId
+          == request.resource.data.studioId;
+
+      allow update: if isSuperAdmin()
+        && request.resource.data.reviewId == resource.data.reviewId
+        && request.resource.data.reporterId == resource.data.reporterId
+        && request.resource.data.status in ['dismissed', 'actioned'];
+
+      allow delete: if false;
+    }
+
+    match /disputes/{disputeId} {
+      allow read: if isSuperAdmin()
+        || (isActive() && resource.data.openedBy == request.auth.uid)
+        || (isMusician() && resource.data.musicianId == request.auth.uid)
+        || (isAdmin() && resource.data.ownerId == request.auth.uid);
+
+      allow create: if isActive()
+        && request.resource.data.openedBy == request.auth.uid
+        && request.resource.data.bookingId is string
+        && request.resource.data.reason is string
+        && request.resource.data.reason.size() > 0
+        && request.resource.data.reason.size() <= 800
+        && request.resource.data.status == 'open'
+        && exists(bookingPath(request.resource.data.bookingId))
+        && get(bookingPath(request.resource.data.bookingId)).data.studioId
+          == request.resource.data.studioId
+        && get(bookingPath(request.resource.data.bookingId)).data.musicianId
+          == request.resource.data.musicianId
+        && get(bookingPath(request.resource.data.bookingId)).data.ownerId
+          == request.resource.data.ownerId
+        && (
+          (
+            isMusician()
+            && get(bookingPath(request.resource.data.bookingId)).data.musicianId
+              == request.auth.uid
+          )
+          || (
+            isAdmin()
+            && get(bookingPath(request.resource.data.bookingId)).data.ownerId
+              == request.auth.uid
+          )
+        );
+
+      allow update: if isSuperAdmin()
+        && resource.data.status == 'open'
+        && request.resource.data.status in ['resolved', 'dismissed']
+        && request.resource.data.bookingId == resource.data.bookingId
+        && request.resource.data.openedBy == resource.data.openedBy
+        && request.resource.data.resolution is string
+        && request.resource.data.resolution.size() > 0;
+
+      allow delete: if false;
+    }
+
+    match /auditLogs/{logId} {
+      allow read: if isSuperAdmin();
+      allow create: if isSuperAdmin()
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.type is string
+        && request.resource.data.type.size() > 0
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}

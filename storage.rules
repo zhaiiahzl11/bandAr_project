@@ -1,0 +1,61 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return firestore.get(
+        /databases/(default)/documents/users/$(request.auth.uid)
+      ).data;
+    }
+
+    function isActive() {
+      return signedIn()
+        && userDoc().status == 'active';
+    }
+
+    function isActiveAdmin() {
+      return isActive() && userDoc().role == 'admin';
+    }
+
+    function isActiveSuperAdmin() {
+      return isActive() && userDoc().role == 'superAdmin';
+    }
+
+    function studioDoc(studioId) {
+      return firestore.get(
+        /databases/(default)/documents/studios/$(studioId)
+      ).data;
+    }
+
+    function ownsStudio(ownerId, studioId) {
+      return isActiveAdmin()
+        && request.auth.uid == ownerId
+        && studioDoc(studioId).ownerId == ownerId;
+    }
+
+    function isImageUnder5Mb() {
+      return request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    // Studio images: studios/{ownerId}/{studioId}/{fileName}
+    match /studios/{ownerId}/{studioId}/{fileName} {
+      allow read: if isActive();
+
+      allow create, update: if
+        ownsStudio(ownerId, studioId)
+        && isImageUnder5Mb();
+
+      allow delete: if
+        ownsStudio(ownerId, studioId)
+        || isActiveSuperAdmin();
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

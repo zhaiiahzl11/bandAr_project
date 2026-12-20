@@ -1,0 +1,13 @@
+{
+  "name": "bandar-functions",
+  "description": "BandAr privileged backend operations",
+  "engines": {
+    "node": "20"
+  },
+  "main": "index.js",
+  "dependencies": {
+    "firebase-admin": "^13.0.2",
+    "firebase-functions": "^6.3.0"
+  },
+  "private": true
+}
